@@ -15,6 +15,7 @@ import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
+from collections.abc import Iterable
 from typing import Any
 
 from . import reflinks
@@ -471,16 +472,29 @@ def _check(qb: QBittorrent, info: dict[str, Any] | None) -> None:
                            f"write to the save folder.")
 
 
-def save_folder_hint(save_path: str, default: str | None) -> str | None:
-    """Says so when the save folder isn't under qBittorrent's own default, so may be somewhere qBittorrent doesn't have
-    (a different mount in its container). Only a warning: qBittorrent may have that folder mounted too."""
-    if not default:
+def save_folder_hint(save_path: str, default: str | None, category: str | None = None,
+                     used: Iterable[str] = ()) -> str | None:
+    """A note when nothing says qBittorrent uses the save folder, which may then be somewhere qBittorrent doesn't have
+    (a different mount in its container). None when the folder is the category's own, qBittorrent's default or inside
+    it, or holds or is inside a folder qBittorrent already keeps torrents in. Only ever a note: this plugin can't tell
+    what qBittorrent has mounted, and a torrent that can't be written fails with its own explanation."""
+    def path(p: str) -> PurePosixPath:
+        return PurePosixPath(p.rstrip("/") or "/")
+
+    save = path(save_path)
+    if category and save == path(category):
         return None
-    save, base = PurePosixPath(save_path.rstrip("/") or "/"), PurePosixPath(default.rstrip("/") or "/")
-    if save == base or base in save.parents:
+    if default and (save == path(default) or path(default) in save.parents):
         return None
-    return (f"qBittorrent saves under {base}, but the save folder is {save}, which qBittorrent may not have; "
-            f"try {base / 'melodex'}")
+    for folder in map(path, used):
+        if save == folder or folder in save.parents or save in folder.parents:
+            return None
+    if not default and not category:
+        return None
+    suggestion = path(category) if category else path(default) / "melodex"
+    where = f"qBittorrent's category for Melodex saves to {suggestion}" if category else f"qBittorrent saves under {path(default)}"
+    return (f"{where}, but the save folder is {save}, which qBittorrent may not have; if fetches fail with "
+            f"\"Permission denied\", try {suggestion}")
 
 
 def _local_folder(settings: dict[str, Any], info: dict[str, Any]) -> Path:

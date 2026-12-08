@@ -107,6 +107,28 @@ class QBittorrent:
         except Exception:
             return None
 
+    def category_save_path(self, category: str, default: str | None) -> str | None:
+        """The category's own save folder, as qBittorrent sees it; None when it has none or qBittorrent won't say. A
+        relative one is under the default save folder."""
+        try:
+            response = self.client.get("/torrents/categories")
+            response.raise_for_status()
+            path = str((response.json().get(category) or {}).get("savePath") or "").strip()
+        except Exception:
+            return None
+        if not path:
+            return None
+        if not path.startswith("/") and default:
+            path = default.rstrip("/") + "/" + path
+        return path
+
+    def save_paths(self) -> set[str]:
+        """The folders qBittorrent keeps its torrents in."""
+        try:
+            return {str(t["save_path"]) for t in self.torrents() if t.get("save_path")}
+        except Exception:
+            return set()
+
     def add(self, torrent: bytes | str, save_path: str, category: str, tags: str) -> None:
         # qBittorrent 5 calls it stopped, 4 paused; each ignores the other.
         data = {"savepath": save_path, "category": category, "tags": tags, "stopped": "true", "paused": "true"}
