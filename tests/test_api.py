@@ -82,6 +82,7 @@ class FakeQBittorrent:
         self.magnets: dict[str, bytes] = {}  # a magnet link, and the torrent its peers would send
         self.forms: list[dict[str, list[str]]] = []
         self.default_save = "/downloads"
+        self.categories: dict[str, dict[str, str]] = {}
         self.unlisted = 0  # how many times a torrent just added isn't listed yet, as qBittorrent adds it in the background
         self.tag_list: set[str] = set()  # qBittorrent keeps every tag ever used until it's deleted
 
@@ -92,6 +93,8 @@ class FakeQBittorrent:
             return httpx.Response(200, text="v5.1.4")
         if path == "/app/defaultSavePath":
             return httpx.Response(200, text=self.default_save)
+        if path == "/torrents/categories":
+            return httpx.Response(200, json=self.categories)
         if path == "/torrents/add":
             body = request.content
             self.forms.append(form)
@@ -123,7 +126,7 @@ class FakeQBittorrent:
         if path == "/torrents/tags":
             return httpx.Response(200, json=sorted(self.tag_list - {""}))
         if path == "/torrents/info" and "hashes" not in request.url.params:
-            return httpx.Response(200, json=[{"hash": h, "name": "Dummy", "tags": ", ".join(sorted(t["tags"] - {""}))} for h, t in self.added.items()])
+            return httpx.Response(200, json=[{"hash": h, "name": "Dummy", "save_path": "/downloads/melodex", "tags": ", ".join(sorted(t["tags"] - {""}))} for h, t in self.added.items()])
         if path == "/torrents/info":
             h = request.url.params["hashes"]
             t = self.added.get(h)
@@ -462,15 +465,48 @@ def test_health_reports_both_services(fakes):
     assert health["message"] == "Prowlarr 2.6.5 with 1 indexer, qBittorrent v5.1.4"
 
 
-def test_health_warns_when_the_save_folder_is_not_under_qbittorrents_own(fakes):
+def test_health_notes_a_save_folder_qbittorrent_may_not_have_but_stays_healthy(fakes):
     client, _, qb, settings = fakes
     qb.default_save = "/data/torrents"
     health = client.post("/v1/health", json={"settings": {**settings, "savePath": "/downloads/melodex"}}).json()
-    assert health["status"] == "degraded"
+    assert health["status"] == "healthy"
+    assert health["message"].startswith("Prowlarr 2.6.5 with 1 indexer, qBittorrent v5.1.4. Note: ")
     assert ("qBittorrent saves under /data/torrents, but the save folder is /downloads/melodex, which qBittorrent may "
-            "not have; try /data/torrents/melodex") in health["message"]
-    # Under it, all's well.
-    assert client.post("/v1/health", json={"settings": {**settings, "savePath": "/data/torrents/melodex"}}).json()["status"] == "healthy"
+            "not have; if fetches fail with \"Permission denied\", try /data/torrents/melodex.") in health["message"]
+    # Under it, there's nothing to say.
+    health = client.post("/v1/health", json={"settings": {**settings, "savePath": "/data/torrents/melodex"}}).json()
+    assert health == {"status": "healthy", "message": "Prowlarr 2.6.5 with 1 indexer, qBittorrent v5.1.4"}
+
+
+def test_health_says_nothing_when_the_save_folder_is_the_categorys_own(fakes):
+    client, _, qb, settings = fakes
+    qb.default_save = "/torrents/custom"
+    qb.categories = {"melodex": {"name": "melodex", "savePath": "/torrents/melodex"}}
+    health = client.post("/v1/health", json={"settings": {**settings, "category": "melodex", "savePath": "/torrents/melodex"}}).json()
+    assert health == {"status": "healthy", "message": "Prowlarr 2.6.5 with 1 indexer, qBittorrent v5.1.4"}
+    # Elsewhere, the category's folder is what's suggested.
+    health = client.post("/v1/health", json={"settings": {**settings, "category": "melodex", "savePath": "/elsewhere"}}).json()
+    assert health["status"] == "healthy"
+    assert "qBittorrent's category for Melodex saves to /torrents/melodex" in health["message"]
+    assert health["message"].endswith("try /torrents/melodex.")
+
+
+def test_health_says_nothing_when_qbittorrent_already_keeps_torrents_there(fakes):
+    client, _, qb, settings = fakes
+    qb.default_save = "/data/torrents"
+    info_hash, files = torrent.read(DUMMY_FLAC)
+    qb.added[info_hash] = {"files": files, "started": True, "body": b"", "tags": {"music"}, "metadata": True}
+    health = client.post("/v1/health", json={"settings": {**settings, "savePath": "/downloads/melodex"}}).json()
+    assert health == {"status": "healthy", "message": "Prowlarr 2.6.5 with 1 indexer, qBittorrent v5.1.4"}
+
+
+def test_save_folder_hint_resolves_what_qbittorrent_uses():
+    hint = retrieve.save_folder_hint
+    assert hint("/torrents/melodex/", "/torrents/custom", "/torrents/melodex") is None
+    assert hint("/data/music", "/data/torrents", None, ["/data/music/Album"]) is None
+    assert hint("/data", "/data/torrents", None, ["/data/music"]) is None
+    assert hint("/anywhere", None, None) is None
+    assert "try /data/torrents/melodex" in hint("/anywhere", "/data/torrents", None)
 
 
 @pytest.mark.parametrize("path, artist, expected", [

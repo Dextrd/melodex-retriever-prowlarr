@@ -134,22 +134,29 @@ def health(body: HealthRequest) -> dict[str, Any]:
         with QBittorrent(settings) as qb:
             qb_version = qb.version()
             default_save = qb.default_save_path()
+            category_save = qb.category_save_path(str(settings.get("category") or "melodex"), default_save)
+            used = qb.save_paths()
     except Exception as e:
         return {"status": "unhealthy", "message": f"Couldn't reach qBittorrent: {e}"}
     tidy(settings)
     message = f"Prowlarr {version} with {indexers} indexer{'s' if indexers != 1 else ''}, qBittorrent {qb_version}"
-    # Both sides of the save folder: qBittorrent's, then this plugin's.
+    # Both sides of the save folder: this plugin's, then qBittorrent's. qBittorrent's is only ever a note, as this
+    # plugin can't tell what qBittorrent has; a torrent it can't write fails with its own explanation.
     problems = []
-    if hint := retrieve.save_folder_hint(str(settings.get("savePath") or "/downloads/melodex"), default_save):
-        problems.append(hint)
     folder = Path(str(settings.get("downloadsFolder") or settings.get("savePath") or "/downloads/melodex"))
     if not folder.parent.is_dir():
         problems.append(f"this plugin can't see {folder.parent}; mount qBittorrent's downloads folder there")
     if problems:
-        return {"status": "degraded", "message": f"{message}, but {'; and '.join(problems)}."}
-    if indexers == 0:
-        return {"status": "degraded", "message": f"{message}; add indexers in Prowlarr to find anything."}
-    return {"status": "healthy", "message": message}
+        status, message = "degraded", f"{message}, but {'; and '.join(problems)}."
+    elif indexers == 0:
+        status, message = "degraded", f"{message}; add indexers in Prowlarr to find anything."
+    else:
+        status = "healthy"
+    note = retrieve.save_folder_hint(str(settings.get("savePath") or "/downloads/melodex"), default_save,
+                                     category_save, used)
+    if note:
+        message = f"{message.rstrip('.')}. Note: {note}."
+    return {"status": status, "message": message}
 
 
 @app.post("/v1/search")
