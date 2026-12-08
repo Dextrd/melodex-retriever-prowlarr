@@ -2,7 +2,7 @@
 
 What changed in each release of this plugin. Versions follow [semantic versioning](https://semver.org).
 
-## [Unreleased]
+## [2.0.1]
 
 - A Save folder that's the qBittorrent category's own save path, or one qBittorrent already keeps torrents in, no longer
   shows a warning. One that nothing says qBittorrent has gets a note while the plugin stays healthy, suggesting the
